@@ -1,0 +1,7 @@
+[
+  {
+    "label": "Run Haskell doctest",
+    "command": "doctest",
+    "args": ["$ZED_FILE"]
+  }
+]
