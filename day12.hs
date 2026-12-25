@@ -75,15 +75,15 @@ baseGraph grid = M.fromList
 basePorts :: Grid Char -> Ports
 basePorts grid = M.fromList
   [ (North, makePorts (\i -> (0,i)))
-  , (South, makePorts (\i -> (4,i)))
+  , (South, makePorts (\i -> (n,i)))
   , (West,  makePorts (\i -> (i,0)))
-  , (East,  makePorts (\i -> (i,4)))
+  , (East,  makePorts (\i -> (i,n)))
   ]
   where
-    makePorts :: (Int -> Pos) -> IM.IntMap NodeId
+    (_, (n, _)) = A.bounds grid
     makePorts toPos = IM.fromList
       [ (i, p)
-      | i <- [0..4]
+      | i <- [0..n]
       , let p = toPos i
       , grid A.! p == '.'
       ]
@@ -100,7 +100,7 @@ basePorts grid = M.fromList
 -- >>> M.lookup (2,0) (graph s) >>= lookup (2,4)
 -- Just 6
 baseSummary :: Grid Char -> Summary
-baseSummary grid = Summary sideLen ports graph
+baseSummary grid = pruneSummary $ Summary sideLen ports graph
   where
     ((a, _), (b, _)) = A.bounds grid
     sideLen = b - a + 1
@@ -202,7 +202,7 @@ buildParent :: Children -> Summary
 buildParent children = Summary parentLen outer compressed
   where
     childLen = sideLen (snd (M.findMin children))
-    parentLen = childLen * 5
+    parentLen = childLen * 19
     g = M.unionWith (++) (childGraph children) (seamGraph children)
     outer = outerPorts children
     compressed = compressGraph g outer
@@ -263,16 +263,16 @@ buildSummary rooms depth roomId cache =
     Just res -> (res, cache)
     Nothing
       | depth == 0 -> let room = rooms M.! roomId
-                          s = baseSummary (concrete room)
+                          s = pruneSummary $ baseSummary (concrete room)
                           cache' = M.insert (depth, roomId) s cache
                       in (s, cache')
       | otherwise -> let room = rooms M.! roomId
                          ls = A.assocs (layout room)
                          (children, cache') = foldl' step (M.empty, cache) ls
-                         s = buildParent children
+                         s = pruneSummary $ buildParent children
 
                          step :: (Children, Cache) -> (Slot, RoomId) -> (Children, Cache)
-                         step (current, cache) (slot, roomId) = let (s, cache')= buildSummary rooms (depth - 1) roomId cache
+                         step (current, cache) (slot, roomId) = let (s, cache') = buildSummary rooms (depth - 1) roomId cache
                                                                     next = M.insert slot s current
                                                                 in (next, cache')
                      in (s, M.insert (depth, roomId) s cache')
@@ -287,7 +287,6 @@ solve s = minimum [c | (nodeId, c) <- M.assocs res, S.member nodeId goals ]
     res = dijkstra (graph s) starts
 
 
-
 -- input をパース
 parseRooms :: [String] -> Rooms
 parseRooms = M.fromList . go
@@ -296,14 +295,28 @@ parseRooms = M.fromList . go
       [] -> []
       header : rest ->
         let ["Room", ['"', rid, '"', ':']] = words header
-            (ls, rest') = splitAt 5 (dropWhile null rest)
-            (cs, rest'') = splitAt 5 (dropWhile null rest')
+            (ls, rest') = splitAt 19 (dropWhile null rest)
+            (cs, rest'') = splitAt 19 (dropWhile null rest')
         in (rid, Room (parseGrid ls) (parseGrid cs))
              : go rest''
 
     parseGrid :: [String] -> Grid Char
     parseGrid rows =
-      A.listArray ((0, 0), (4, 4)) (concat rows)
+        A.listArray ((0,0), (length rows - 1, length (head rows) - 1))
+          (concat rows)
+
+-- 接続しても無駄な Port を整理
+pruneSummary :: Summary -> Summary
+pruneSummary (Summary s p g) = Summary s p' g'
+  where
+    g' = M.filterWithKey keep g
+    valid = M.keysSet g'
+    p' = M.map (IM.filter (`S.member` valid)) p
+
+    keep node@(x, y) edges = connected || corner
+      where
+        connected = any (\(q, _) -> q /= node) edges
+        corner = (x == 0 || x == s - 1) && (y == 0 || y == s - 1)
 
 main :: IO ()
 main = do
