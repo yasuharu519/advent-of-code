@@ -39,45 +39,24 @@ type Rooms = M.Map RoomId Room
 type Children = M.Map Slot Summary
 type Cache = M.Map (Depth, RoomId) Summary
 
--- 1. 一番具体的な盤面からグラフを作る
--- | 通路の隣接グラフを作る
--- >>> let g = A.listArray ((0,0),(4,4)) (concat ["#####","#####",".....","#####","#####"])
--- >>> M.keys (baseGraph g)
--- [(2,0),(2,1),(2,2),(2,3),(2,4)]
--- >>> M.lookup (2,0) (baseGraph g)
--- Just [((2,1),1)]
--- >>> S.fromList <$> M.lookup (2,2) (baseGraph g)
--- Just (fromList [((2,1),1),((2,3),1)])
--- >>> M.lookup (0,0) (baseGraph g)
--- Nothing
+-- 具体的なマップから Graph を作成
 baseGraph :: Grid Char -> Graph
 baseGraph grid = M.fromList
-  [ (p, [(q, 1) | q <- [(x+1,y),(x-1,y),(x,y+1),(x,y-1)]
-                , S.member q s])
+  [ (p, [(q, 1) | q <- [(x+1,y),(x-1,y),(x,y+1),(x,y-1)] , S.member q s])
   | p@(x, y) <- aisles
   ]
   where
     aisles = [p | (p, c) <- A.assocs grid, c == '.']
     s = S.fromList aisles
 
--- | 外周の通路を辺ごとに管理する
--- >>> let g = A.listArray ((0,0),(4,4)) (concat ["##.##","##..#","..#..","#...#","##.##"])
--- >>> M.lookup North (basePorts g) >>= IM.lookup 2
--- Just (0,2)
--- >>> M.lookup South (basePorts g) >>= IM.lookup 2
--- Just (4,2)
--- >>> M.lookup West (basePorts g) >>= IM.lookup 2
--- Just (2,0)
--- >>> M.lookup East (basePorts g) >>= IM.lookup 2
--- Just (2,4)
--- >>> M.lookup West (basePorts g) >>= IM.lookup 1
--- Nothing
+-- 具体的なマップから外周の接続点を整理
 basePorts :: Grid Char -> Ports
 basePorts grid = M.fromList
-  [ (North, makePorts (\i -> (0,i)))
-  , (South, makePorts (\i -> (n,i)))
-  , (West,  makePorts (\i -> (i,0)))
-  , (East,  makePorts (\i -> (i,n)))
+  [(side, makePorts f) | (side, f) <-
+      [ (North, \i -> (0, i))
+      , (South, \i -> (n, i))
+      , (West, \i -> (i, 0))
+      , (East, \i -> (i, n))]
   ]
   where
     (_, (n, _)) = A.bounds grid
@@ -88,17 +67,7 @@ basePorts grid = M.fromList
       , grid A.! p == '.'
       ]
 
--- | 具体マップの Summary を作る
--- >>> let g = A.listArray ((0,0),(4,4)) (concat ["##.##","##..#","..#..","#...#","##.##"])
--- >>> let s = baseSummary g
--- >>> sideLen s
--- 5
--- >>> M.lookup West (ports s) >>= IM.lookup 2
--- Just (2,0)
--- >>> M.keys (graph s)
--- [(0,2),(2,0),(2,4),(4,2)]
--- >>> M.lookup (2,0) (graph s) >>= lookup (2,4)
--- Just 6
+-- 具体的なマップの Summary を作る
 baseSummary :: Grid Char -> Summary
 baseSummary grid = pruneSummary $ Summary sideLen ports graph
   where
@@ -108,24 +77,11 @@ baseSummary grid = pruneSummary $ Summary sideLen ports graph
     graph = compressGraph (baseGraph grid) ports
 
 
--- 2. 子マップの座標を親マップの座標に変換する
--- | 子マップ内の座標を親マップ内の座標へ変換する
--- >>> toParent 5 (0,0) (2,4)
--- (2,4)
--- >>> toParent 5 (0,1) (2,0)
--- (2,5)
--- >>> toParent 5 (2,3) (1,4)
--- (11,19)
+-- 子マップの座標を親マップの座標に変換する
 toParent :: Int -> Slot -> NodeId -> NodeId
 toParent childLen (a, b) (x, y) = (x + a * childLen, y + b * childLen)
 
--- 3. 子マップをつなげ、親のグラフを作る
--- >>> let g = A.listArray ((0,0),(4,4)) (concat ["##.##","##..#","..#..","#...#","##.##"])
--- >>> let cs = M.fromList [((0,0), baseSummary g), ((0,1), baseSummary g)]
--- >>> M.lookup (2,5) (childGraph cs) >>= lookup (2,9)
--- Just 6
--- >>> M.lookup (2,4) (childGraph cs) >>= lookup (2,5)
--- Nothing
+-- 子マップをつなげ、親のグラフを作る
 childGraph :: Children -> Graph
 childGraph children = M.fromList
   [ (liftNode p, liftEdges edges)
@@ -135,24 +91,7 @@ childGraph children = M.fromList
   , (p, edges) <- M.assocs (graph summary)
   ]
 
--- | 隣接する子マップのポートを接続する
--- >>> let g = A.listArray ((0,0),(4,4)) (concat ["##.##","##..#","..#..","#...#","##.##"])
--- >>> let s = baseSummary g
--- >>> let cs = M.fromList [((0,0),s), ((0,1),s), ((1,0),s)]
--- >>> let sg = seamGraph cs
--- >>> M.lookup (2,4) sg >>= lookup (2,5)
--- Just 1
--- >>> M.lookup (2,5) sg >>= lookup (2,4)
--- Just 1
--- >>> M.lookup (4,2) sg >>= lookup (5,2)
--- Just 1
--- >>> M.lookup (5,2) sg >>= lookup (4,2)
--- Just 1
--- >>> M.null (seamGraph (M.singleton (0,0) s))
--- True
--- >>> let h = A.listArray ((0,0),(4,4)) (concat ["#####",".....","#####","#####","#####"])
--- >>> M.null (seamGraph (M.fromList [((0,0),s), ((0,1),baseSummary h)]))
--- True
+-- 隣接する子マップのポートを接続する
 seamGraph :: Children -> Graph
 seamGraph children = M.fromListWith (++) $ concat
   [ connect sideA sideB slot s neighbor t
@@ -176,6 +115,7 @@ seamGraph children = M.fromListWith (++) $ concat
         pa = M.findWithDefault IM.empty sideA (ports a)
         pb = M.findWithDefault IM.empty sideB (ports b)
 
+-- 子マップの外周の接続点だけ整理
 outerPorts :: Children -> Ports
 outerPorts children = M.fromList [ (North, north) , (South, south) , (West,  west) , (East,  east) ]
   where
@@ -198,6 +138,7 @@ outerPorts children = M.fromList [ (North, north) , (South, south) , (West,  wes
     west = makeSide West ((== 0) . snd) fst
     east = makeSide East ((== lastCol) . snd) fst
 
+-- 子マップから Summary を作成
 buildParent :: Children -> Summary
 buildParent children = Summary parentLen outer compressed
   where
@@ -207,13 +148,7 @@ buildParent children = Summary parentLen outer compressed
     outer = outerPorts children
     compressed = compressGraph g outer
 
--- 4. 最短路を計算し、外周ポートだけに圧縮する
--- | 始点群から各頂点への最短距離
--- >>> let g = A.listArray ((0,0),(4,4)) (concat ["##.##","##..#","..#..","#...#","##.##"])
--- >>> M.lookup (2,4) (dijkstra (baseGraph g) [(2,0)])
--- Just 6
--- >>> M.lookup (2,0) (dijkstra (baseGraph g) [(2,0)])
--- Just 0
+-- 最短路を計算し、外周ポートだけに圧縮する
 dijkstra :: Graph -> [NodeId] -> M.Map NodeId Cost
 dijkstra graph startNodes = go (M.empty) (S.fromList [(0, p) | p <- startNodes])
   where
@@ -228,21 +163,7 @@ dijkstra graph startNodes = go (M.empty) (S.fromList [(0, p) | p <- startNodes])
                        in go seen' (S.union rest (S.fromList addition))
 
 
--- | 外周ポート間の最短距離だけを残す
--- >>> let g = A.listArray ((0,0),(4,4)) (concat ["##.##","##..#","..#..","#...#","##.##"])
--- >>> let compressed = compressGraph (baseGraph g) (basePorts g)
--- >>> M.keys compressed
--- [(0,2),(2,0),(2,4),(4,2)]
--- >>> M.lookup (2,0) compressed >>= lookup (2,4)
--- Just 6
--- >>> M.lookup (2,0) compressed >>= lookup (4,2)
--- Just 4
--- >>> M.lookup (2,4) compressed >>= lookup (2,0)
--- Just 6
--- >>> let g2 = A.listArray ((0,0),(4,4)) (concat ["##.##","#####",".....","#####","##.##"])
--- >>> let compressed2 = compressGraph (baseGraph g2) (basePorts g2)
--- >>> M.lookup (2,0) compressed2 >>= lookup (0,2)
--- Nothing
+-- 外周ポート間の最短距離だけを残して、必要ない Node を削除
 compressGraph :: Graph -> Ports -> Graph
 compressGraph graph ports = M.fromList
   [(p, edgesFrom p) | p <- S.toList portNodes]
@@ -255,7 +176,7 @@ compressGraph graph ports = M.fromList
       where
         distances = dijkstra graph [p]
 
--- 5. 再帰的に子マップを解いてキャッシュする
+-- キャッシュを利用しながら再帰的に子マップを解く
 buildSummary :: Rooms -> Depth -> RoomId -> Cache
              -> (Summary, Cache)
 buildSummary rooms depth roomId cache =
@@ -277,7 +198,7 @@ buildSummary rooms depth roomId cache =
                                                                 in (next, cache')
                      in (s, M.insert (depth, roomId) s cache')
 
--- 6. 最上位の西から東への最短路
+-- 最上位の西から東への最短路
 solve :: Summary -> Int
 solve s = minimum [c | (nodeId, c) <- M.assocs res, S.member nodeId goals ]
   where
@@ -287,7 +208,7 @@ solve s = minimum [c | (nodeId, c) <- M.assocs res, S.member nodeId goals ]
     res = dijkstra (graph s) starts
 
 
--- input をパース
+-- input をパースして Room 情報を取り出し
 parseRooms :: [String] -> Rooms
 parseRooms = M.fromList . go
   where
